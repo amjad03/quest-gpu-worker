@@ -8,7 +8,7 @@ RUN cd /comfyui/custom_nodes && \
     git clone --depth 1 https://github.com/Lightricks/ComfyUI-LTXVideo && \
     git clone --depth 1 https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite && \
     for d in */; do [ -f "$d/requirements.txt" ] && pip install --no-cache-dir -r "$d/requirements.txt" || true; done
-RUN pip install --no-cache-dir runpod
+RUN pip install --no-cache-dir runpod && pip uninstall -y triton  # comfy_kitchen triton backend crashes with torch 2.7; ComfyUI falls back without it
 WORKDIR /worker
 COPY handler.py extra_model_paths.yaml ./
 COPY workflows ./workflows
