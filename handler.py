@@ -1,0 +1,167 @@
+"""Quest Studio GPU worker - RunPod Serverless handler driving headless ComfyUI.
+
+Input  (job["input"]): type video|image, workflow, prompt, negative_prompt, duration, resolution, fps, seed,
+                       start_image, end_image, audio (paths under /runpod-volume/inbox), loras, width, height.
+Output: media, outbox_path (or b64 when small and no volume), size, duration, seed, thumb_b64, gen_seconds.
+DRY_RUN=1 renders a test clip with ffmpeg instead of ComfyUI (CPU, for local handler tests).
+"""
+import base64, json, os, random, shutil, subprocess, time, urllib.request, uuid
+from pathlib import Path
+
+VOLUME = Path(os.environ.get("VOLUME_DIR", "/runpod-volume"))
+COMFY = os.environ.get("COMFY_URL", "http://127.0.0.1:8188")
+COMFY_OUT = Path(os.environ.get("COMFY_OUTPUT_DIR", "/comfyui/output"))
+# Workflows on the volume override the baked-in copies, so exporting new ones needs no image rebuild.
+_VOL_WF = Path(os.environ.get("VOLUME_DIR", "/runpod-volume")) / "workflows"
+WORKFLOWS = _VOL_WF if _VOL_WF.is_dir() and any(_VOL_WF.glob("*.json")) else Path(__file__).parent / "workflows"
+DRY_RUN = os.environ.get("DRY_RUN") == "1"
+B64_LIMIT = int(os.environ.get("B64_LIMIT_BYTES", str(8 * 1024 * 1024)))  # stay under RunPod result size limit
+RES = {"540p": (960, 544), "720p": (1280, 704), "1080p": (1920, 1088)}  # LTX needs multiples of 32
+COMFY_IN = Path(os.environ.get("COMFY_INPUT_DIR", "/comfyui/input"))
+
+
+def _req(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    r = urllib.request.Request(f"{COMFY}{path}", data=data, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(r, timeout=30) as resp:
+        return json.loads(resp.read())
+
+
+def wait_comfy(timeout=300):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            _req("/system_stats"); return
+        except Exception:
+            time.sleep(1)
+    raise RuntimeError("ComfyUI did not start")
+
+
+def fill(template, values):
+    """Replace "{{KEY}}" placeholders in an exported ComfyUI API-format workflow."""
+    s = json.dumps(template)
+    for k, v in values.items():
+        token = "{{" + k + "}}"
+        s = s.replace(f'"{token}"', json.dumps(v)).replace(token, str(v).replace('"', '\\"'))
+    return json.loads(s)
+
+
+def bypass_unused_loras(graph):
+    """Drop LoRA loader nodes whose lora is 'none.safetensors', rewiring their consumers to the loader inputs."""
+    passthrough = {"LoraLoader": {0: "model", 1: "clip"}, "LoraLoaderModelOnly": {0: "model"}}
+    dead = {nid: n for nid, n in graph.items() if n.get("class_type") in passthrough and str(n["inputs"].get("lora_name", "")).startswith("none")}
+    changed = True
+    while changed:  # resolve chains of bypassed loaders
+        changed = False
+        for n in graph.values():
+            for k, v in n.get("inputs", {}).items():
+                if isinstance(v, list) and len(v) == 2 and str(v[0]) in dead:
+                    src = dead[str(v[0])]
+                    n["inputs"][k] = src["inputs"][passthrough[src["class_type"]][v[1]]]
+                    changed = True
+    for nid in dead:
+        graph.pop(nid, None)
+    return graph
+
+
+def build_values(inp, job_id):
+    w, h = (inp.get("width"), inp.get("height")) if inp.get("type") == "image" else RES.get(inp.get("resolution", "720p"), RES["720p"])
+    fps = int(inp.get("fps", 24))
+    frames = int(round(float(inp.get("duration", 5)) * fps / 8) * 8 + 1)  # LTX/Wan want 8n+1 frames
+    loras = inp.get("loras") or []
+    start = inp.get("start_image") or ""
+    if start and Path(start).is_file():  # LoadImage only reads ComfyUI's input dir
+        COMFY_IN.mkdir(parents=True, exist_ok=True)
+        dst = COMFY_IN / f"{job_id}_{Path(start).name}"
+        shutil.copy(start, dst)
+        start = dst.name
+    return {
+        "PROMPT": inp.get("prompt", ""), "NEGATIVE": inp.get("negative_prompt", ""), "SEED": int(inp.get("seed") or random.randint(0, 2**31)),
+        "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": inp.get("end_image") or "",
+        "AUDIO": inp.get("audio") or "", "LORA": loras[0]["path"] if loras else "none.safetensors", "LORA_WEIGHT": loras[0]["weight"] if loras else 0.0,
+        "PREFIX": f"qs_{job_id}",
+    }
+
+
+def run_comfy(inp, job_id):
+    name = inp.get("workflow", "ltx-fast") + ("-" + inp["mode"] if inp.get("type") == "video" and inp.get("mode") in ("i2v", "a2v") else "")
+    path = WORKFLOWS / f"{name}.json"
+    if not path.exists():
+        path = WORKFLOWS / f"{inp.get('workflow', 'ltx-fast')}.json"
+    if not path.exists():
+        raise FileNotFoundError(f"workflow {path.name} missing - export it from ComfyUI (see workflows/README.md)")
+    vals = build_values(inp, job_id)
+    prompt_id = _req("/prompt", {"prompt": bypass_unused_loras(fill(json.loads(path.read_text()), vals))})["prompt_id"]
+    while True:
+        hist = _req(f"/history/{prompt_id}").get(prompt_id)
+        if hist and hist.get("status", {}).get("completed"):
+            break
+        if hist and hist.get("status", {}).get("status_str") == "error":
+            raise RuntimeError(json.dumps(hist["status"].get("messages", []))[-500:])
+        time.sleep(1)
+    files = [f for node in hist["outputs"].values() for key in ("gifs", "videos", "images") for f in node.get(key, [])]
+    if not files:
+        raise RuntimeError("workflow produced no output")
+    f = files[-1]
+    return COMFY_OUT / f.get("subfolder", "") / f["filename"], vals["SEED"]
+
+
+def run_dry(inp, job_id, tmp):
+    seed = int(inp.get("seed") or 1)
+    if inp.get("type") == "image":
+        out = tmp / f"{job_id}.png"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={inp.get('width', 1280)}x{inp.get('height', 720)}", "-frames:v", "1", str(out)], check=True)
+    else:
+        out = tmp / f"{job_id}.mp4"
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24", "-t", str(inp.get("duration", 2)), "-pix_fmt", "yuv420p", str(out)], check=True)
+    return out, seed
+
+
+def thumb_b64(path, media):
+    t = path.with_suffix(".thumb.jpg")
+    args = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-vf", "scale=320:-2", "-frames:v", "1", str(t)]
+    if subprocess.run(args).returncode != 0:
+        return None
+    data = base64.b64encode(t.read_bytes()).decode(); t.unlink(missing_ok=True)
+    return data
+
+
+def probe_duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def handler(job):
+    inp = job["input"]; job_id = job.get("id") or uuid.uuid4().hex
+    t0 = time.time()
+    tmp = Path(os.environ.get("TMP_DIR", "/tmp")); tmp.mkdir(parents=True, exist_ok=True)
+    out, seed = run_dry(inp, job_id, tmp) if DRY_RUN else run_comfy(inp, job_id)
+    media = "image" if out.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") else "video"
+    result = {"media": media, "seed": seed, "size": out.stat().st_size, "duration": probe_duration(out) if media == "video" else 0,
+              "thumb_b64": thumb_b64(out, media), "gen_seconds": round(time.time() - t0, 2)}
+    outbox = VOLUME / "outbox"
+    if VOLUME.exists() and os.access(VOLUME, os.W_OK):
+        outbox.mkdir(parents=True, exist_ok=True)
+        dest = outbox / f"{job_id}{out.suffix}"
+        shutil.move(str(out), dest)
+        result["outbox_path"] = str(dest)
+    elif result["size"] <= B64_LIMIT:
+        result["b64"] = base64.b64encode(out.read_bytes()).decode()
+    else:
+        raise RuntimeError("output too large for base64 and no volume mounted")
+    return result
+
+
+def start_comfy():
+    subprocess.Popen(["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--extra-model-paths-config", "/worker/extra_model_paths.yaml"])
+    wait_comfy()
+
+
+if __name__ == "__main__":
+    import runpod  # only needed in the container
+    if not DRY_RUN:
+        start_comfy()
+    runpod.serverless.start({"handler": handler})
