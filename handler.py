@@ -1,6 +1,6 @@
 """Quest Studio GPU worker - RunPod Serverless handler driving headless ComfyUI.
 
-Input  (job["input"]): type video|image, workflow, prompt, negative_prompt, duration, resolution, fps, seed,
+Input  (job["input"]): type video|image, workflow (ltx-fast, flux, kontext = 1 reference in start_image, kontext2 = + end_image), prompt, negative_prompt, duration, resolution, fps, seed,
                        start_image, end_image, audio (paths under /runpod-volume/inbox), loras, width, height.
 Output: media, outbox_path (or b64 when small and no volume), size, duration, seed, thumb_b64, gen_seconds.
 DRY_RUN=1 renders a test clip with ffmpeg instead of ComfyUI (CPU, for local handler tests).
@@ -71,15 +71,17 @@ def build_values(inp, job_id):
     fps = int(inp.get("fps", 24))
     frames = int(round(float(inp.get("duration", 5)) * fps / 8) * 8 + 1)  # LTX/Wan want 8n+1 frames
     loras = inp.get("loras") or []
-    start = inp.get("start_image") or ""
-    if start and Path(start).is_file():  # LoadImage only reads ComfyUI's input dir
+    def to_input(src):  # LoadImage only reads ComfyUI's input dir
+        if not src or not Path(src).is_file():
+            return src or ""
         COMFY_IN.mkdir(parents=True, exist_ok=True)
-        dst = COMFY_IN / f"{job_id}_{Path(start).name}"
-        shutil.copy(start, dst)
-        start = dst.name
+        dst = COMFY_IN / f"{job_id}_{Path(src).parent.name}_{Path(src).name}"
+        shutil.copy(src, dst)
+        return dst.name
+    start, end = to_input(inp.get("start_image")), to_input(inp.get("end_image"))
     return {
         "PROMPT": inp.get("prompt", ""), "NEGATIVE": inp.get("negative_prompt", ""), "SEED": int(inp.get("seed") or random.randint(0, 2**31)),
-        "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": inp.get("end_image") or "",
+        "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": end,
         "AUDIO": inp.get("audio") or "", "LORA": loras[0]["path"] if loras else "none.safetensors", "LORA_WEIGHT": loras[0]["weight"] if loras else 0.0,
         "PREFIX": f"qs_{job_id}",
     }
