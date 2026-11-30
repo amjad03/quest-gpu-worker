@@ -19,6 +19,7 @@ DRY = os.environ.get("DRY_RUN") == "1"
 DATA = VOL / "inbox" / "lora" / CID
 OUT = VOL / "models" / "loras" / f"{CID}.safetensors"
 STATUS = VOL / "lora-status" / f"{CID}.json"
+LOG = VOL / "lora-status" / f"{CID}.log"
 ARCH = os.environ.get("ARCH", "sdxl")
 BASE_MODEL = os.environ.get("BASE_MODEL", str(VOL / "models" / "checkpoints" / ("animagine-xl-4.0-opt.safetensors" if ARCH == "sdxl" else "flux1-dev-fp8.safetensors")))
 
@@ -71,15 +72,19 @@ def train():
     deadline = time.time() + MAX_MIN * 60
     pat = re.compile(r"(\d+)/" + str(STEPS))
     last = 0.0
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    log = open(LOG, "w")
+    tail = []
     for line in p.stdout:  # type: ignore[union-attr]
-        sys.stdout.write(line)
+        sys.stdout.write(line); log.write(line); log.flush()
+        tail = (tail + [line])[-40:]
         m = pat.search(line)
         if m and time.time() - last > 10:
             last = time.time(); step = int(m.group(1)); status("training", step / STEPS, step)
         if time.time() > deadline:
             p.kill(); raise RuntimeError(f"hard timeout {MAX_MIN} min")
     if p.wait() != 0:
-        raise RuntimeError(f"ai-toolkit exited {p.returncode}")
+        raise RuntimeError(f"ai-toolkit exited {p.returncode}: " + "".join(tail)[-1200:])
     found = sorted(work.rglob("*.safetensors"), key=lambda f: f.stat().st_mtime)
     if not found:
         raise RuntimeError("no LoRA file produced")

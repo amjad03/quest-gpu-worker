@@ -25,4 +25,4 @@ jobs:
           context: lora-trainer
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/quest-lora-trainer:0.2
+          tags: ghcr.io/${{ github.repository_owner }}/quest-lora-trainer:0.3
