@@ -27,9 +27,11 @@ def _req(path, body=None):
         return json.loads(resp.read())
 
 
-def wait_comfy(timeout=300):
+def wait_comfy(timeout=300, proc=None):
     t0 = time.time()
     while time.time() - t0 < timeout:
+        if proc is not None and proc.poll() is not None:
+            raise RuntimeError(f"ComfyUI exited with code {proc.returncode}")
         try:
             _req("/system_stats"); return
         except Exception:
@@ -155,13 +157,29 @@ def handler(job):
     return result
 
 
+COMFY_LOG = Path("/tmp/comfy.log")
+COMFY_ERR = None  # set when ComfyUI fails to boot; every job then fails fast with the log tail
+
+
 def start_comfy():
-    subprocess.Popen(["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--extra-model-paths-config", "/worker/extra_model_paths.yaml"])
-    wait_comfy()
+    global COMFY_ERR
+    log = open(COMFY_LOG, "w")
+    proc = subprocess.Popen(["python", "/comfyui/main.py", "--listen", "127.0.0.1", "--port", "8188", "--disable-auto-launch", "--extra-model-paths-config", "/worker/extra_model_paths.yaml"], stdout=log, stderr=subprocess.STDOUT)
+    try:
+        wait_comfy(timeout=420, proc=proc)
+    except RuntimeError as e:
+        COMFY_ERR = f"{e}: " + COMFY_LOG.read_text(errors="replace")[-3000:]
+        print(COMFY_ERR, flush=True)
+
+
+def guarded(job):
+    if COMFY_ERR:
+        raise RuntimeError(COMFY_ERR)
+    return handler(job)
 
 
 if __name__ == "__main__":
     import runpod  # only needed in the container
     if not DRY_RUN:
         start_comfy()
-    runpod.serverless.start({"handler": handler})
+    runpod.serverless.start({"handler": guarded})
