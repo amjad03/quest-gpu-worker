@@ -23,6 +23,8 @@ get Lightricks/LTX-2 ltx-2-19b-distilled-fp8.safetensors $M/checkpoints
 get Comfy-Org/ltx-2 split_files/text_encoders/gemma_3_12B_it_fp8_scaled.safetensors $M/text_encoders
 get Comfy-Org/flux1-dev flux1-dev-fp8.safetensors $M/checkpoints
 # FLUX.1 Kontext (reference-image editing): character master -> views + storyboard frames. Reuses FLUX dev's CLIP/T5/VAE.
+# Animagine XL 4.0 (SDXL anime): anime frames + base for per-character anime LoRAs.
+get cagliostrolab/animagine-xl-4.0 animagine-xl-4.0-opt.safetensors $M/checkpoints
 get Comfy-Org/Flux-1-Kontext-Dev split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors $M/diffusion_models
 if [ "${WITH_WAN:-0}" = "1" ]; then
   get Comfy-Org/Wan_2.2_ComfyUI_Repackaged split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors $M/diffusion_models

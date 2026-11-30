@@ -1,6 +1,6 @@
 """Quest Studio GPU worker - RunPod Serverless handler driving headless ComfyUI.
 
-Input  (job["input"]): type video|image, workflow (ltx-fast, flux, kontext = 1 reference in start_image, kontext2 = + end_image), prompt, negative_prompt, duration, resolution, fps, seed,
+Input  (job["input"]): type video|image, workflow (ltx-fast, flux, anime = Animagine XL + up to 2 LoRAs, kontext = 1 reference in start_image, kontext2 = + end_image), prompt, negative_prompt, duration, resolution, fps, seed,
                        start_image, end_image, audio (paths under /runpod-volume/inbox), loras, width, height.
 Output: media, outbox_path (or b64 when small and no volume), size, duration, seed, thumb_b64, gen_seconds.
 DRY_RUN=1 renders a test clip with ffmpeg instead of ComfyUI (CPU, for local handler tests).
@@ -83,6 +83,7 @@ def build_values(inp, job_id):
         "PROMPT": inp.get("prompt", ""), "NEGATIVE": inp.get("negative_prompt", ""), "SEED": int(inp.get("seed") or random.randint(0, 2**31)),
         "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": end,
         "AUDIO": inp.get("audio") or "", "LORA": loras[0]["path"] if loras else "none.safetensors", "LORA_WEIGHT": loras[0]["weight"] if loras else 0.0,
+        "LORA2": loras[1]["path"] if len(loras) > 1 else "none.safetensors", "LORA2_WEIGHT": loras[1]["weight"] if len(loras) > 1 else 0.0,
         "PREFIX": f"qs_{job_id}",
     }
 
