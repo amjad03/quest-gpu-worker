@@ -84,6 +84,9 @@ def build_values(inp, job_id):
         "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": end,
         "AUDIO": inp.get("audio") or "", "LORA": loras[0]["path"] if loras else "none.safetensors", "LORA_WEIGHT": loras[0]["weight"] if loras else 0.0,
         "LORA2": loras[1]["path"] if len(loras) > 1 else "none.safetensors", "LORA2_WEIGHT": loras[1]["weight"] if len(loras) > 1 else 0.0,
+        # Two-character frames (anime2): per-character prompts; each side's repaint mask covers ~56% of the width.
+        "PROMPT_A": inp.get("prompt_a") or inp.get("prompt", ""), "PROMPT_B": inp.get("prompt_b") or inp.get("prompt", ""),
+        "MASK_W": int(round((w or 0) * 0.56 / 8) * 8), "MASK_X": int((w or 0) - round((w or 0) * 0.56 / 8) * 8),
         "PREFIX": f"qs_{job_id}",
     }
 
