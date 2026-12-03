@@ -33,6 +33,8 @@ fetch("QuantStack/Qwen-Image-Edit-2509-GGUF", ["Q5_K_M", ".gguf"], "diffusion_mo
 fetch("lightx2v/Qwen-Image-Lightning", ["edit-2509", "4steps", "bf16", ".safetensors"], "loras")
 dst = f"{M}/upscale_models/RealESRGAN_x4plus_anime_6B.pth"
 if not os.path.exists(dst): urllib.request.urlretrieve("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth", dst); print("ok", dst)
+dst2 = f"{M}/upscale_models/RealESRGAN_x2plus.pth"
+if not os.path.exists(dst2): urllib.request.urlretrieve("https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth", dst2); print("ok", dst2)
 fetch("Comfy-Org/Wan_2.2_ComfyUI_Repackaged", ["text_encoders/umt5_xxl_fp8_e4m3fn_scaled"], "text_encoders")
 fetch("Comfy-Org/Wan_2.1_ComfyUI_repackaged", ["vae/wan_2.1_vae.safetensors"], "vae")
 fetch("Comfy-Org/Wan_2.2_ComfyUI_Repackaged", ["i2v_lightx2v_4steps", "high_noise"], "loras", "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors")

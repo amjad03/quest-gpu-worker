@@ -221,7 +221,7 @@
  "21": {
   "class_type": "UpscaleModelLoader",
   "inputs": {
-   "model_name": "RealESRGAN_x4plus_anime_6B.pth"
+   "model_name": "RealESRGAN_x2plus.pth"
   }
  },
  "22": {
