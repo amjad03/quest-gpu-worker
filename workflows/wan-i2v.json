@@ -195,10 +195,10 @@
   "class_type": "CreateVideo",
   "inputs": {
    "images": [
-    "15",
+    "24",
     0
    ],
-   "fps": 16,
+   "fps": 32,
    "bit_depth": "auto",
    "color_space": "sRGB",
    "chroma_subsampling": "auto",
@@ -216,6 +216,56 @@
    "format": "auto",
    "format.codec": "auto",
    "codec": "auto"
+  }
+ },
+ "21": {
+  "class_type": "UpscaleModelLoader",
+  "inputs": {
+   "model_name": "RealESRGAN_x4plus_anime_6B.pth"
+  }
+ },
+ "22": {
+  "class_type": "ImageUpscaleWithModel",
+  "inputs": {
+   "upscale_model": [
+    "21",
+    0
+   ],
+   "image": [
+    "15",
+    0
+   ]
+  }
+ },
+ "23": {
+  "class_type": "ImageScale",
+  "inputs": {
+   "image": [
+    "22",
+    0
+   ],
+   "upscale_method": "lanczos",
+   "width": "{{OUT_W}}",
+   "height": "{{OUT_H}}",
+   "crop": "disabled"
+  }
+ },
+ "24": {
+  "class_type": "RIFE VFI",
+  "inputs": {
+   "frames": [
+    "23",
+    0
+   ],
+   "ckpt_name": "rife47.pth",
+   "clear_cache_after_n_frames": 10,
+   "multiplier": 2,
+   "fast_mode": true,
+   "ensemble": true,
+   "scale_factor": 1.0,
+   "dtype": "float16",
+   "torch_compile": false,
+   "batch_size": 1
   }
  }
 }

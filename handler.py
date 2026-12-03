@@ -23,8 +23,11 @@ COMFY_IN = Path(os.environ.get("COMFY_INPUT_DIR", "/comfyui/input"))
 def _req(path, body=None):
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(f"{COMFY}{path}", data=data, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(r, timeout=30) as resp:
-        return json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(r, timeout=30) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:  # surface ComfyUI's node_errors instead of a bare "400"
+        raise RuntimeError(f"ComfyUI {e.code} on {path}: {e.read().decode(errors='replace')[:1500]}") from None
 
 
 def wait_comfy(timeout=300, proc=None):
@@ -89,7 +92,7 @@ def build_values(inp, job_id):
         "PROMPT_A": inp.get("prompt_a") or inp.get("prompt", ""), "PROMPT_B": inp.get("prompt_b") or inp.get("prompt", ""),
         "MASK_W": int(round((w or 0) * 0.56 / 8) * 8), "MASK_X": int((w or 0) - round((w or 0) * 0.56 / 8) * 8),
         "DENOISE": float(inp.get("denoise") if inp.get("denoise") is not None else 0.6),
-        "IMAGE3": img3, "WAN_W": wan_w, "WAN_H": wan_h, "WAN_FRAMES": int(round(float(inp.get("duration", 5)) * 16 / 4) * 4 + 1),
+        "IMAGE3": img3, "WAN_W": wan_w, "WAN_H": wan_h, "OUT_W": 1920 if wan_h >= 720 else wan_w * 2, "OUT_H": 1080 if wan_h >= 720 else wan_h * 2, "WAN_FRAMES": int(round(float(inp.get("duration", 5)) * 16 / 4) * 4 + 1),
         "QWEN_EDIT_UNET": model_file("diffusion_models", "qwen", "edit", "2509"), "QWEN_LIGHTNING": model_file("loras", "qwen", "edit", "lightning"),
         "WAN_HIGH": model_file("diffusion_models", "i2v", "high"), "WAN_LOW": model_file("diffusion_models", "i2v", "low"),
         "PREFIX": f"qs_{job_id}",
