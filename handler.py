@@ -1,6 +1,6 @@
 """Quest Studio GPU worker - RunPod Serverless handler driving headless ComfyUI.
 
-Input  (job["input"]): type video|image, workflow (ltx-fast, flux, anime = Animagine XL + up to 2 LoRAs, kontext = 1 reference in start_image, kontext2 = + end_image), prompt, negative_prompt, duration, resolution, fps, seed,
+Input  (job["input"]): type video|image, workflow (ltx-fast, flux, anime = Animagine XL + up to 2 LoRAs, kontext = 1 reference in start_image, kontext2 = + end_image, anime-ref = Animagine + LoRAs redrawing start_image at denoise, qwen-edit = Qwen-Image-Edit-2509 with start_image (scene) + end_image/image3 (character sheets), wan = Wan 2.2 I2V A14B), prompt, negative_prompt, duration, resolution, fps, seed,
                        start_image, end_image, audio (paths under /runpod-volume/inbox), loras, width, height.
 Output: media, outbox_path (or b64 when small and no volume), size, duration, seed, thumb_b64, gen_seconds.
 DRY_RUN=1 renders a test clip with ffmpeg instead of ComfyUI (CPU, for local handler tests).
@@ -78,7 +78,8 @@ def build_values(inp, job_id):
         dst = COMFY_IN / f"{job_id}_{Path(src).parent.name}_{Path(src).name}"
         shutil.copy(src, dst)
         return dst.name
-    start, end = to_input(inp.get("start_image")), to_input(inp.get("end_image"))
+    start, end, img3 = to_input(inp.get("start_image")), to_input(inp.get("end_image")), to_input(inp.get("image3"))
+    wan_w, wan_h = {"480p": (832, 480), "540p": (960, 544), "720p": (1280, 720)}.get(inp.get("resolution", "480p"), (832, 480))
     return {
         "PROMPT": inp.get("prompt", ""), "NEGATIVE": inp.get("negative_prompt", ""), "SEED": int(inp.get("seed") or random.randint(0, 2**31)),
         "WIDTH": w, "HEIGHT": h, "FPS": fps, "FRAMES": frames, "START_IMAGE": start, "END_IMAGE": end,
@@ -87,16 +88,39 @@ def build_values(inp, job_id):
         # Two-character frames (anime2): per-character prompts; each side's repaint mask covers ~56% of the width.
         "PROMPT_A": inp.get("prompt_a") or inp.get("prompt", ""), "PROMPT_B": inp.get("prompt_b") or inp.get("prompt", ""),
         "MASK_W": int(round((w or 0) * 0.56 / 8) * 8), "MASK_X": int((w or 0) - round((w or 0) * 0.56 / 8) * 8),
+        "DENOISE": float(inp.get("denoise") if inp.get("denoise") is not None else 0.6),
+        "IMAGE3": img3, "WAN_W": wan_w, "WAN_H": wan_h, "WAN_FRAMES": int(round(float(inp.get("duration", 5)) * 16 / 4) * 4 + 1),
+        "QWEN_EDIT_UNET": model_file("diffusion_models", "qwen", "edit", "2509"), "QWEN_LIGHTNING": model_file("loras", "qwen", "edit", "lightning"),
+        "WAN_HIGH": model_file("diffusion_models", "i2v", "high"), "WAN_LOW": model_file("diffusion_models", "i2v", "low"),
         "PREFIX": f"qs_{job_id}",
     }
 
 
+def find_workflow(name):
+    """Volume copy first (hot fixes without a rebuild), then the baked-in one."""
+    for d in (_VOL_WF, Path(__file__).parent / "workflows"):
+        if (d / f"{name}.json").is_file():
+            return d / f"{name}.json"
+    return None
+
+
+def model_file(sub, *patterns):
+    """First model file under /runpod-volume/models/<sub> matching all patterns (case-insensitive), so exact upstream names don't matter."""
+    d = VOLUME / "models" / sub
+    for f in sorted(d.glob("*")) if d.is_dir() else []:
+        if all(p.lower() in f.name.lower() for p in patterns):
+            return f.name
+    return ""
+
+
 def run_comfy(inp, job_id):
-    name = inp.get("workflow", "ltx-fast") + ("-" + inp["mode"] if inp.get("type") == "video" and inp.get("mode") in ("i2v", "a2v") else "")
-    path = WORKFLOWS / f"{name}.json"
-    if not path.exists():
-        path = WORKFLOWS / f"{inp.get('workflow', 'ltx-fast')}.json"
-    if not path.exists():
+    wf = inp.get("workflow", "ltx-fast")
+    if wf == "qwen-edit":  # one variant per number of reference images (start_image + end_image + image3)
+        name = f"qwen-edit{1 + bool(inp.get('end_image')) + bool(inp.get('image3'))}"
+    else:
+        name = wf + ("-" + inp["mode"] if inp.get("type") == "video" and inp.get("mode") in ("i2v", "a2v") else "")
+    path = find_workflow(name) or find_workflow(wf)
+    if not path:
         raise FileNotFoundError(f"workflow {path.name} missing - export it from ComfyUI (see workflows/README.md)")
     vals = build_values(inp, job_id)
     prompt_id = _req("/prompt", {"prompt": bypass_unused_loras(fill(json.loads(path.read_text()), vals))})["prompt_id"]
